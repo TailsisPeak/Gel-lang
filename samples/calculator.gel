@@ -1,0 +1,19 @@
+# Tiny REPL-style calculator.
+print("calc — type quit to exit")
+loop {
+    line = input("> ")
+    if line == "quit" { break }
+    parts = txt.split(line, " ")
+    if parts.length != 3 {
+        print("usage: <a> <op> <b>")
+    } else {
+        a = convert(parts[0], "decimal")
+        op = parts[1]
+        b = convert(parts[2], "decimal")
+        if op == "+" { print(a + b) }
+        elif op == "-" { print(a - b) }
+        elif op == "*" { print(a * b) }
+        elif op == "/" { print(a / b) }
+        else { print("unknown op: " + op) }
+    }
+}

@@ -1,0 +1,17 @@
+# Number-guessing game — uses the input system end-to-end.
+secret = floor(random(1, 101))   # 1..100
+tries = 0
+print("I'm thinking of a number 1..100.")
+
+loop {
+    g = input.int("your guess: ")
+    tries = tries + 1
+    if g == secret {
+        print("got it in " + tries + " tries!")
+        break
+    } elif g < secret {
+        print("higher")
+    } else {
+        print("lower")
+    }
+}
