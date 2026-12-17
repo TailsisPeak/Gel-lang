@@ -20,112 +20,122 @@ namespace Gel.Lang;
 /// </summary>
 public static class Stdlib
 {
-    public static void Register(Env g, TextWriter output, IGelInput input)
+    public static void Register(Env g, TextWriter output, IGelInput input, List<StdlibEntry>? catalog = null)
     {
-        Func<object?[], object?> Fn(Func<object?[], object?> f) => f;
+        // Every binding goes through Def/Val so StdlibCatalog sees exactly what scripts see.
+        void Def(string name, string signature, string doc, Func<object?[], object?> impl)
+        {
+            g.DeclareLocal(name, impl);
+            catalog?.Add(new StdlibEntry(name, signature, doc, StdlibKind.Function));
+        }
+        void Val(string name, string signature, string doc, object? value)
+        {
+            g.DeclareLocal(name, value);
+            catalog?.Add(new StdlibEntry(name, signature, doc, StdlibKind.Value));
+        }
 
         // ── Console / output ───────────────────────────────────────────────────
-        g.DeclareLocal("print",         Fn(a => { output.WriteLine(string.Join(" ", a.Select(Interpreter.Stringify))); return null; }));
-        g.DeclareLocal("print.line",    Fn(a => { output.WriteLine(string.Join(" ", a.Select(Interpreter.Stringify))); return null; }));
-        g.DeclareLocal("print.write",   Fn(a => { output.Write(string.Join(" ", a.Select(Interpreter.Stringify))); return null; }));
-        g.DeclareLocal("print.log",     Fn(a => { File.AppendAllText("gel.log", string.Join(" ", a.Select(Interpreter.Stringify)) + Environment.NewLine); return null; }));
-        g.DeclareLocal("typeof",        Fn(a => TypeNameOf(a.Length == 0 ? null : a[0])));
-        g.DeclareLocal("convert",       Fn(a => Convert(a)));
-        g.DeclareLocal("quit",          Fn(a => throw new QuitSignal(a.Length > 0 ? Interpreter.Stringify(a[0]) : null)));
+        Def("print", "print(values…)", "Print values separated by spaces, then a new line.", a => { output.WriteLine(string.Join(" ", a.Select(Interpreter.Stringify))); return null; });
+        Def("print.line", "print.line(values…)", "Print values separated by spaces, then a new line.", a => { output.WriteLine(string.Join(" ", a.Select(Interpreter.Stringify))); return null; });
+        Def("print.write", "print.write(values…)", "Print values without a trailing new line.", a => { output.Write(string.Join(" ", a.Select(Interpreter.Stringify))); return null; });
+        Def("print.log", "print.log(values…)", "Append values as a line to gel.log.", a => { File.AppendAllText("gel.log", string.Join(" ", a.Select(Interpreter.Stringify)) + Environment.NewLine); return null; });
+        Def("typeof", "typeof(value)", "Name of the value's type: \"int\", \"decimal\", \"txt\", \"bool\", \"array\", \"func\" or \"none\".", a => TypeNameOf(a.Length == 0 ? null : a[0]));
+        Def("convert", "convert(value, type)", "Convert a value to \"int\", \"decimal\", \"txt\" or \"bool\".", a => Convert(a));
+        Def("quit", "quit(reason)", "Stop the script, optionally printing a reason.", a => throw new QuitSignal(a.Length > 0 ? Interpreter.Stringify(a[0]) : null));
 
         // ── Input system ──────────────────────────────────────────────────────
         // Flat shortcut:  input("prompt")  → reads a line.
-        g.DeclareLocal("input",         Fn(a => input.ReadLine(a.Length > 0 ? Interpreter.Stringify(a[0]) : null)));
+        Def("input", "input(prompt)", "Show a prompt and read one line of text.", a => input.ReadLine(a.Length > 0 ? Interpreter.Stringify(a[0]) : null));
 
         // Typed line reads
-        g.DeclareLocal("input.line",    Fn(a => input.ReadLine(a.Length > 0 ? Interpreter.Stringify(a[0]) : null)));
-        g.DeclareLocal("input.number",  Fn(a => InputCoercion.AsNumber(input.ReadLine(a.Length > 0 ? Interpreter.Stringify(a[0]) : null))));
-        g.DeclareLocal("input.int",     Fn(a => (double)InputCoercion.AsInt(input.ReadLine(a.Length > 0 ? Interpreter.Stringify(a[0]) : null))));
-        g.DeclareLocal("input.bool",    Fn(a => InputCoercion.AsBool(input.ReadLine(a.Length > 0 ? Interpreter.Stringify(a[0]) : null))));
-        g.DeclareLocal("input.confirm", Fn(a => InputCoercion.AsBool(input.ReadLine(a.Length > 0 ? Interpreter.Stringify(a[0]) + " (y/n) " : "(y/n) "))));
+        Def("input.line", "input.line(prompt)", "Show a prompt and read one line of text.", a => input.ReadLine(a.Length > 0 ? Interpreter.Stringify(a[0]) : null));
+        Def("input.number", "input.number(prompt)", "Read a line and convert it to a number (NaN if it isn't one).", a => InputCoercion.AsNumber(input.ReadLine(a.Length > 0 ? Interpreter.Stringify(a[0]) : null)));
+        Def("input.int", "input.int(prompt)", "Read a line and convert it to a whole number (0 if it isn't one).", a => (double)InputCoercion.AsInt(input.ReadLine(a.Length > 0 ? Interpreter.Stringify(a[0]) : null)));
+        Def("input.bool", "input.bool(prompt)", "Read a line as yes/no: y, yes, true, 1 and on mean true.", a => InputCoercion.AsBool(input.ReadLine(a.Length > 0 ? Interpreter.Stringify(a[0]) : null)));
+        Def("input.confirm", "input.confirm(prompt)", "Ask a (y/n) question and return true for yes.", a => InputCoercion.AsBool(input.ReadLine(a.Length > 0 ? Interpreter.Stringify(a[0]) + " (y/n) " : "(y/n) ")));
 
         // Single-key reads
-        g.DeclareLocal("input.key",     Fn(a => input.ReadKey(intercept: a.Length > 0 && Interpreter.Truthy(a[0]))));
+        Def("input.key", "input.key(hide)", "Wait for one key press and return it. Pass true to hide the key.", a => input.ReadKey(intercept: a.Length > 0 && Interpreter.Truthy(a[0])));
 
         // Frame-stable / engine-style polling.  In a CLI host these poll stdin;
         // in an engine host they hit the keyboard pump directly.
-        g.DeclareLocal("input.keyDown",     Fn(a => input.IsKeyDown(Interpreter.Stringify(a[0]))));
-        g.DeclareLocal("input.keyPressed",  Fn(a => input.WasKeyPressed(Interpreter.Stringify(a[0]))));
-        g.DeclareLocal("input.keyReleased", Fn(a => input.WasKeyReleased(Interpreter.Stringify(a[0]))));
+        Def("input.keyDown", "input.keyDown(key)", "True while the key is held down.", a => input.IsKeyDown(Interpreter.Stringify(a[0])));
+        Def("input.keyPressed", "input.keyPressed(key)", "True on the frame the key was pressed.", a => input.WasKeyPressed(Interpreter.Stringify(a[0])));
+        Def("input.keyReleased", "input.keyReleased(key)", "True on the frame the key was released.", a => input.WasKeyReleased(Interpreter.Stringify(a[0])));
 
         // Named virtual axes
-        g.DeclareLocal("input.axis",        Fn(a => (double)input.GetAxis(Interpreter.Stringify(a[0]))));
+        Def("input.axis", "input.axis(name)", "Value of a named axis from -1 to 1, e.g. \"horizontal\".", a => (double)input.GetAxis(Interpreter.Stringify(a[0])));
 
         // Pointer
-        g.DeclareLocal("input.pointer.x",   Fn(_ => (double)input.PointerPosition.X));
-        g.DeclareLocal("input.pointer.y",   Fn(_ => (double)input.PointerPosition.Y));
-        g.DeclareLocal("input.pointer.dx",  Fn(_ => (double)input.PointerDelta.X));
-        g.DeclareLocal("input.pointer.dy",  Fn(_ => (double)input.PointerDelta.Y));
+        Def("input.pointer.x", "input.pointer.x()", "Pointer x position.", _ => (double)input.PointerPosition.X);
+        Def("input.pointer.y", "input.pointer.y()", "Pointer y position.", _ => (double)input.PointerPosition.Y);
+        Def("input.pointer.dx", "input.pointer.dx()", "Pointer movement in x since the last frame.", _ => (double)input.PointerDelta.X);
+        Def("input.pointer.dy", "input.pointer.dy()", "Pointer movement in y since the last frame.", _ => (double)input.PointerDelta.Y);
 
         // ── Math ───────────────────────────────────────────────────────────────
-        g.DeclareLocal("sqrt",   Fn(a => Math.Sqrt(Interpreter.ToDouble(a[0]))));
-        g.DeclareLocal("abs",    Fn(a => Math.Abs(Interpreter.ToDouble(a[0]))));
-        g.DeclareLocal("floor",  Fn(a => Math.Floor(Interpreter.ToDouble(a[0]))));
-        g.DeclareLocal("ceil",   Fn(a => Math.Ceiling(Interpreter.ToDouble(a[0]))));
-        g.DeclareLocal("round",  Fn(a => Math.Round(Interpreter.ToDouble(a[0]))));
-        g.DeclareLocal("clamp",  Fn(a => Math.Clamp(Interpreter.ToDouble(a[0]), Interpreter.ToDouble(a[1]), Interpreter.ToDouble(a[2]))));
-        g.DeclareLocal("min",    Fn(a => Math.Min(Interpreter.ToDouble(a[0]), Interpreter.ToDouble(a[1]))));
-        g.DeclareLocal("max",    Fn(a => Math.Max(Interpreter.ToDouble(a[0]), Interpreter.ToDouble(a[1]))));
-        g.DeclareLocal("sin",    Fn(a => Math.Sin(Interpreter.ToDouble(a[0]) * Math.PI / 180)));
-        g.DeclareLocal("cos",    Fn(a => Math.Cos(Interpreter.ToDouble(a[0]) * Math.PI / 180)));
-        g.DeclareLocal("tan",    Fn(a => Math.Tan(Interpreter.ToDouble(a[0]) * Math.PI / 180)));
-        g.DeclareLocal("log",    Fn(a => Math.Log(Interpreter.ToDouble(a[0]))));
-        g.DeclareLocal("pow",    Fn(a => Math.Pow(Interpreter.ToDouble(a[0]), Interpreter.ToDouble(a[1]))));
-        g.DeclareLocal("rem",    Fn(a => Interpreter.ToDouble(a[0]) % Interpreter.ToDouble(a[1])));
-        g.DeclareLocal("percent",Fn(a => Interpreter.ToDouble(a[0]) / 100.0 * Interpreter.ToDouble(a[1])));
-        g.DeclareLocal("range",  Fn(a => Range(a)));
-        g.DeclareLocal("random", Fn(a =>
+        Def("sqrt", "sqrt(x)", "Square root of x.", a => Math.Sqrt(Interpreter.ToDouble(a[0])));
+        Def("abs", "abs(x)", "Absolute value of x.", a => Math.Abs(Interpreter.ToDouble(a[0])));
+        Def("floor", "floor(x)", "Round x down to a whole number.", a => Math.Floor(Interpreter.ToDouble(a[0])));
+        Def("ceil", "ceil(x)", "Round x up to a whole number.", a => Math.Ceiling(Interpreter.ToDouble(a[0])));
+        Def("round", "round(x)", "Round x to the nearest whole number.", a => Math.Round(Interpreter.ToDouble(a[0])));
+        Def("clamp", "clamp(value, min, max)", "Keep value between min and max.", a => Math.Clamp(Interpreter.ToDouble(a[0]), Interpreter.ToDouble(a[1]), Interpreter.ToDouble(a[2])));
+        Def("min", "min(a, b)", "The smaller of a and b.", a => Math.Min(Interpreter.ToDouble(a[0]), Interpreter.ToDouble(a[1])));
+        Def("max", "max(a, b)", "The larger of a and b.", a => Math.Max(Interpreter.ToDouble(a[0]), Interpreter.ToDouble(a[1])));
+        Def("sin", "sin(degrees)", "Sine of an angle in degrees.", a => Math.Sin(Interpreter.ToDouble(a[0]) * Math.PI / 180));
+        Def("cos", "cos(degrees)", "Cosine of an angle in degrees.", a => Math.Cos(Interpreter.ToDouble(a[0]) * Math.PI / 180));
+        Def("tan", "tan(degrees)", "Tangent of an angle in degrees.", a => Math.Tan(Interpreter.ToDouble(a[0]) * Math.PI / 180));
+        Def("log", "log(x)", "Natural logarithm of x.", a => Math.Log(Interpreter.ToDouble(a[0])));
+        Def("pow", "pow(base, exponent)", "base raised to the power exponent.", a => Math.Pow(Interpreter.ToDouble(a[0]), Interpreter.ToDouble(a[1])));
+        Def("rem", "rem(a, b)", "Remainder of a divided by b.", a => Interpreter.ToDouble(a[0]) % Interpreter.ToDouble(a[1]));
+        Def("percent", "percent(pct, of)", "pct percent of a number: percent(25, 80) is 20.", a => Interpreter.ToDouble(a[0]) / 100.0 * Interpreter.ToDouble(a[1]));
+        Def("range", "range(end) / range(start, end)", "List of numbers from start (default 0) up to, not including, end.", a => Range(a));
+        Def("random", "random() / random(n) / random(lo, hi)", "Random number: 0–1, a whole number below n, or a decimal between lo and hi.", a =>
         {
             var rng = _random;
             if (a.Length == 0) return rng.NextDouble();
             if (a.Length == 1) return Math.Floor(rng.NextDouble() * Interpreter.ToDouble(a[0]));
             var lo = Interpreter.ToDouble(a[0]); var hi = Interpreter.ToDouble(a[1]);
             return lo + rng.NextDouble() * (hi - lo);
-        }));
-        g.DeclareLocal("pi",     Math.PI);
-        g.DeclareLocal("euler",  Math.E);
+        });
+        Val("pi", "pi", "π, about 3.14159.", Math.PI);
+        Val("euler", "euler", "e, about 2.71828.", Math.E);
 
         // ── txt operations ─────────────────────────────────────────────────────
-        g.DeclareLocal("txt.length", Fn(a => (double)Interpreter.Stringify(a[0]).Length));
-        g.DeclareLocal("txt.split",  Fn(a => Interpreter.Stringify(a[0]).Split(Interpreter.Stringify(a[1])).Cast<object?>().ToList()));
-        g.DeclareLocal("txt.trim",   Fn(a => Interpreter.Stringify(a[0]).Trim()));
-        g.DeclareLocal("txt.upper",  Fn(a => Interpreter.Stringify(a[0]).ToUpper()));
-        g.DeclareLocal("txt.lower",  Fn(a => Interpreter.Stringify(a[0]).ToLower()));
-        g.DeclareLocal("txt.replace",Fn(a => Interpreter.Stringify(a[0]).Replace(Interpreter.Stringify(a[1]), Interpreter.Stringify(a[2]))));
-        g.DeclareLocal("txt.contains", Fn(a => Interpreter.Stringify(a[0]).Contains(Interpreter.Stringify(a[1]))));
-        g.DeclareLocal("txt.starts", Fn(a => Interpreter.Stringify(a[0]).StartsWith(Interpreter.Stringify(a[1]))));
-        g.DeclareLocal("txt.ends",   Fn(a => Interpreter.Stringify(a[0]).EndsWith(Interpreter.Stringify(a[1]))));
+        Def("txt.length", "txt.length(text)", "Number of characters in text.", a => (double)Interpreter.Stringify(a[0]).Length);
+        Def("txt.split", "txt.split(text, separator)", "Split text into a list at each separator.", a => Interpreter.Stringify(a[0]).Split(Interpreter.Stringify(a[1])).Cast<object?>().ToList());
+        Def("txt.trim", "txt.trim(text)", "Text without leading and trailing spaces.", a => Interpreter.Stringify(a[0]).Trim());
+        Def("txt.upper", "txt.upper(text)", "Text in UPPER CASE.", a => Interpreter.Stringify(a[0]).ToUpper());
+        Def("txt.lower", "txt.lower(text)", "Text in lower case.", a => Interpreter.Stringify(a[0]).ToLower());
+        Def("txt.replace", "txt.replace(text, find, with)", "Text with every find replaced by with.", a => Interpreter.Stringify(a[0]).Replace(Interpreter.Stringify(a[1]), Interpreter.Stringify(a[2])));
+        Def("txt.contains", "txt.contains(text, part)", "True if part appears in text.", a => Interpreter.Stringify(a[0]).Contains(Interpreter.Stringify(a[1])));
+        Def("txt.starts", "txt.starts(text, prefix)", "True if text starts with prefix.", a => Interpreter.Stringify(a[0]).StartsWith(Interpreter.Stringify(a[1])));
+        Def("txt.ends", "txt.ends(text, suffix)", "True if text ends with suffix.", a => Interpreter.Stringify(a[0]).EndsWith(Interpreter.Stringify(a[1])));
 
         // ── File I/O ───────────────────────────────────────────────────────────
-        g.DeclareLocal("file.read",   Fn(a => File.ReadAllText(Interpreter.Stringify(a[0]))));
-        g.DeclareLocal("file.write",  Fn(a => { File.WriteAllText(Interpreter.Stringify(a[0]), Interpreter.Stringify(a[1])); return null; }));
-        g.DeclareLocal("file.append", Fn(a => { File.AppendAllText(Interpreter.Stringify(a[0]), Interpreter.Stringify(a[1])); return null; }));
-        g.DeclareLocal("file.delete", Fn(a => { File.Delete(Interpreter.Stringify(a[0])); return null; }));
-        g.DeclareLocal("file.exists", Fn(a => File.Exists(Interpreter.Stringify(a[0]))));
-        g.DeclareLocal("file.list",   Fn(a => Directory.GetFiles(Interpreter.Stringify(a[0])).Cast<object?>().ToList()));
-        g.DeclareLocal("dir.create",  Fn(a => { Directory.CreateDirectory(Interpreter.Stringify(a[0])); return null; }));
-        g.DeclareLocal("dir.exists",  Fn(a => Directory.Exists(Interpreter.Stringify(a[0]))));
+        Def("file.read", "file.read(path)", "Read a whole file as text.", a => File.ReadAllText(Interpreter.Stringify(a[0])));
+        Def("file.write", "file.write(path, text)", "Write text to a file, replacing what was there.", a => { File.WriteAllText(Interpreter.Stringify(a[0]), Interpreter.Stringify(a[1])); return null; });
+        Def("file.append", "file.append(path, text)", "Add text to the end of a file.", a => { File.AppendAllText(Interpreter.Stringify(a[0]), Interpreter.Stringify(a[1])); return null; });
+        Def("file.delete", "file.delete(path)", "Delete a file.", a => { File.Delete(Interpreter.Stringify(a[0])); return null; });
+        Def("file.exists", "file.exists(path)", "True if the file exists.", a => File.Exists(Interpreter.Stringify(a[0])));
+        Def("file.list", "file.list(folder)", "List of the files in a folder.", a => Directory.GetFiles(Interpreter.Stringify(a[0])).Cast<object?>().ToList());
+        Def("dir.create", "dir.create(path)", "Create a folder (and any missing parents).", a => { Directory.CreateDirectory(Interpreter.Stringify(a[0])); return null; });
+        Def("dir.exists", "dir.exists(path)", "True if the folder exists.", a => Directory.Exists(Interpreter.Stringify(a[0])));
 
         // ── Process / OS ───────────────────────────────────────────────────────
-        g.DeclareLocal("env.get",     Fn(a => Environment.GetEnvironmentVariable(Interpreter.Stringify(a[0]))));
-        g.DeclareLocal("env.set",     Fn(a => { Environment.SetEnvironmentVariable(Interpreter.Stringify(a[0]), Interpreter.Stringify(a[1])); return null; }));
-        g.DeclareLocal("os.name",     Fn(_ => Environment.OSVersion.Platform.ToString()));
-        g.DeclareLocal("os.user",     Fn(_ => Environment.UserName));
-        g.DeclareLocal("os.cwd",      Fn(_ => Directory.GetCurrentDirectory()));
-        g.DeclareLocal("os.args",     Fn(_ => Environment.GetCommandLineArgs().Cast<object?>().ToList()));
-        g.DeclareLocal("process.exec",  Fn(a =>
+        Def("env.get", "env.get(name)", "Value of an environment variable.", a => Environment.GetEnvironmentVariable(Interpreter.Stringify(a[0])));
+        Def("env.set", "env.set(name, value)", "Set an environment variable for this script.", a => { Environment.SetEnvironmentVariable(Interpreter.Stringify(a[0]), Interpreter.Stringify(a[1])); return null; });
+        Def("os.name", "os.name()", "Name of the operating system.", _ => Environment.OSVersion.Platform.ToString());
+        Def("os.user", "os.user()", "Name of the current user.", _ => Environment.UserName);
+        Def("os.cwd", "os.cwd()", "The current working folder.", _ => Directory.GetCurrentDirectory());
+        Def("os.args", "os.args()", "Command-line arguments as a list.", _ => Environment.GetCommandLineArgs().Cast<object?>().ToList());
+        Def("process.exec", "process.exec(program, args)", "Run a program and return what it printed.", a =>
         {
             var psi = new ProcessStartInfo { FileName = Interpreter.Stringify(a[0]), RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
             if (a.Length > 1) psi.Arguments = Interpreter.Stringify(a[1]);
             using var p = Process.Start(psi);
             return p?.StandardOutput.ReadToEnd() ?? "";
-        }));
-        g.DeclareLocal("process.shell", Fn(a =>
+        });
+        Def("process.shell", "process.shell(command)", "Run a shell command and return what it printed.", a =>
         {
             var cmd = Interpreter.Stringify(a[0]);
             var psi = OperatingSystem.IsWindows()
@@ -133,12 +143,12 @@ public static class Stdlib
                 : new ProcessStartInfo("/bin/sh", "-c \"" + cmd.Replace("\"","\\\"") + "\"") { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
             using var p = Process.Start(psi);
             return p?.StandardOutput.ReadToEnd() ?? "";
-        }));
+        });
 
         // ── Time ───────────────────────────────────────────────────────────────
-        g.DeclareLocal("time.now",   Fn(_ => (double)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
-        g.DeclareLocal("time.sleep", Fn(a => { System.Threading.Thread.Sleep((int)Interpreter.ToDouble(a[0])); return null; }));
-        g.DeclareLocal("time.iso",   Fn(_ => DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture)));
+        Def("time.now", "time.now()", "Milliseconds since 1 January 1970 (UTC).", _ => (double)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        Def("time.sleep", "time.sleep(ms)", "Pause for ms milliseconds.", a => { System.Threading.Thread.Sleep((int)Interpreter.ToDouble(a[0])); return null; });
+        Def("time.iso", "time.iso()", "Current UTC time as ISO 8601 text.", _ => DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture));
     }
 
     private static readonly Random _random = new();
