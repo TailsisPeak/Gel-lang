@@ -166,6 +166,36 @@ interp.Global.DeclareLocal("greet",
 
 ---
 
+## Editor support (language service)
+
+`Gel.Lang` includes everything an editor needs, so any IDE can give Gel real IntelliSense. The Silica Gel IDE uses it.
+
+```csharp
+var svc = new GelLanguageService();
+svc.Diagnostics(source);              // errors + warnings (e.g. "undefined name `x`"), with line/col/length
+svc.Completions(source, offset);      // keywords, your functions & variables, stdlib (incl. `file.` members)
+svc.SignatureHelp(source, offset);    // "clamp(value, min, max)" + which parameter you're on
+svc.Hover(source, offset);            // signature + doc (doc comments are the `#` lines above a `func`)
+svc.Definition(source, offset);       // where a name is defined
+```
+
+- **Error-recovering parser.** `Gel.ParseWithDiagnostics(source)` keeps parsing after an error and reports each one once, with a readable message such as ``missing `}` — the `{` opened on line 3 for this if``.
+- **One stdlib catalog.** Every built-in is registered with its signature and doc (`StdlibCatalog`), so completion, hover and signature help always match what the interpreter actually provides.
+- **Safe on half-typed code.** Every query is fuzz-tested and never throws.
+- **Hostable interpreter.** `Interpreter.Run(program, cancellationToken)` can be stopped (loops, calls and `range` are cancellable). Runtime errors carry line and column. Runaway recursion reports "stack overflow" instead of crashing the host.
+
+---
+
+## Tests
+
+```bash
+dotnet test Gel.sln
+```
+
+The tests cover the lexer, parser and diagnostics, the analyzer, the language service (including fuzzing), interpreter scoping and hosting, and the sample programs: every sample in `samples/` must parse cleanly and analyze without warnings.
+
+---
+
 ## License
 
 All rights reserved — see [LICENSE](LICENSE).
