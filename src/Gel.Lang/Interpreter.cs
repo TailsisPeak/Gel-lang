@@ -4,6 +4,8 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
+using System.Runtime.CompilerServices;
 
 namespace Gel.Lang;
 
@@ -18,7 +20,9 @@ namespace Gel.Lang;
 public sealed class InterpreterRuntimeException : Exception
 {
     public int Line { get; }
-    public InterpreterRuntimeException(string msg, int line) : base(msg) { Line = line; }
+    /// <summary>1-based column, or 0 when unknown.</summary>
+    public int Col { get; }
+    public InterpreterRuntimeException(string msg, int line, int col = 0) : base(msg) { Line = line; Col = col; }
 }
 
 public sealed class Env
@@ -86,9 +90,21 @@ public sealed class Interpreter
 
     /// <summary>Convenience: lex → parse → run.</summary>
     public void Run(string source) => Run(Gel.Parse(source));
+    public void Run(string source, CancellationToken cancellationToken) => Run(Gel.Parse(source), cancellationToken);
 
-    public void Run(ProgramNode prog)
+    public void Run(ProgramNode prog) => Run(prog, CancellationToken.None);
+
+    /// <summary>Most nested Gel calls allowed before "too much recursion".</summary>
+    public const int MaxCallDepth = 10_000;
+    private CancellationToken _ct;
+    private int _depth;
+
+    /// <summary>Run a program. Cancelling <paramref name="cancellationToken"/> stops it at the next loop
+    /// iteration or call with <see cref="OperationCanceledException"/>.</summary>
+    public void Run(ProgramNode prog, CancellationToken cancellationToken)
     {
+        _ct = cancellationToken;
+        _depth = 0;
         // Hoist top-level functions so call order doesn't matter.
         foreach (var s in prog.Body)
             if (s is FuncDecl fd)
@@ -115,6 +131,20 @@ public sealed class Interpreter
 
     // ── Statements ─────────────────────────────────────────────────────────────
     private void Exec(Stmt s, Env env)
+    {
+        try { ExecCore(s, env); }
+        catch (InterpreterRuntimeException ire) when (ire.Line == 0)
+        { throw new InterpreterRuntimeException(ire.Message, s.Line, s.Col); }
+        catch (Exception ex) when (ex is not (InterpreterRuntimeException or ReturnSignal or BreakSignal or ContinueSignal
+                                              or QuitSignal or OperationCanceledException))
+        {
+            // Errors from the host (missing file, bad argument…) become Gel errors pointing at the statement.
+            var msg = ex is IndexOutOfRangeException ? "missing argument" : ex.Message;
+            throw new InterpreterRuntimeException(msg, s.Line, s.Col);
+        }
+    }
+
+    private void ExecCore(Stmt s, Env env)
     {
         switch (s)
         {
@@ -157,6 +187,7 @@ public sealed class Interpreter
             case WhileStmt w:
                 while (Truthy(Eval(w.Cond, env)))
                 {
+                    _ct.ThrowIfCancellationRequested();
                     try { ExecBlock(w.Body, new Env(env)); }
                     catch (BreakSignal) { break; }
                     catch (ContinueSignal) { continue; }
@@ -165,6 +196,7 @@ public sealed class Interpreter
             case LoopStmt lp:
                 while (true)
                 {
+                    _ct.ThrowIfCancellationRequested();
                     try { ExecBlock(lp.Body, new Env(env)); }
                     catch (BreakSignal) { break; }
                     catch (ContinueSignal) { continue; }
@@ -176,6 +208,7 @@ public sealed class Interpreter
                     if (f.Init != null) Exec(f.Init, loopEnv);
                     while (f.Cond == null || Truthy(Eval(f.Cond, loopEnv)))
                     {
+                        _ct.ThrowIfCancellationRequested();
                         try { ExecBlock(f.Body, new Env(loopEnv)); }
                         catch (BreakSignal) { goto endFor; }
                         catch (ContinueSignal) { /* fall through to step */ }
@@ -185,9 +218,11 @@ public sealed class Interpreter
                 }
             case ForEachStmt fe:
                 {
-                    var iter = Eval(fe.Iterable, env);
-                    foreach (var item in ToEnumerable(iter, fe.Line))
+                    // `for each i in range(...)` counts without building the list (fast, and Stop stays responsive).
+                    var iter = IsBuiltinRange(fe.Iterable, env, out var lazy) ? lazy : ToEnumerable(Eval(fe.Iterable, env), fe.Line);
+                    foreach (var item in iter)
                     {
+                        _ct.ThrowIfCancellationRequested();
                         var inner = new Env(env);
                         inner.DeclareLocal(fe.VarName, item);
                         try { ExecBlock(fe.Body, inner); }
@@ -210,6 +245,24 @@ public sealed class Interpreter
                     if (m.Else != null) ExecBlock(m.Else, new Env(env));
                     return;
                 }
+        }
+    }
+
+    private bool IsBuiltinRange(Expr iterable, Env env, out IEnumerable<object?> items)
+    {
+        items = Array.Empty<object?>();
+        if (iterable is not CallExpr { Callee: VarRef { Name: "range" } } call || call.Args.Count is < 1 or > 2) return false;
+        // Only when `range` still means the built-in (a script may define its own).
+        if (!env.TryGet("range", out var r) || r is not Func<object?[], object?>) return false;
+        double start = call.Args.Count == 2 ? ToDouble(Eval(call.Args[0], env)) : 0;
+        double end = ToDouble(Eval(call.Args[^1], env));
+        items = Count(start, end);
+        return true;
+
+        static IEnumerable<object?> Count(double s, double e)
+        {
+            if (s <= e) for (double i = s; i < e; i++) yield return i;
+            else for (double i = s; i > e; i--) yield return i;
         }
     }
 
@@ -249,7 +302,9 @@ public sealed class Interpreter
             case StrLit s:  return UnquoteString(s.Value);
             case BoolLit b: return b.Value;
             case NullLit:   return null;
-            case VarRef v:  return env.Get(v.Name);
+            case VarRef v:
+                if (env.TryGet(v.Name, out var val)) return val;
+                throw new InterpreterRuntimeException($"undefined: {v.Name}", v.Line, v.Col);
             case ListLit ll: return ll.Items.Select(x => Eval(x, env)).ToList();
             case RangeExpr r:
                 {
@@ -333,11 +388,16 @@ public sealed class Interpreter
 
     public object? CallFunction(FuncValue fv, object?[] args, int line)
     {
+        _ct.ThrowIfCancellationRequested();
+        if (_depth >= MaxCallDepth || !RuntimeHelpers.TryEnsureSufficientExecutionStack())
+            throw new InterpreterRuntimeException($"stack overflow (too much recursion) in `{fv.Name}`", line);
         var inner = new Env(fv.Closure);
         for (int i = 0; i < fv.Params.Count; i++)
             inner.DeclareLocal(fv.Params[i], i < args.Length ? args[i] : null);
+        _depth++;
         try { ExecBlock(fv.Body, inner); }
         catch (ReturnSignal rs) { return rs.Value; }
+        finally { _depth--; }
         return null;
     }
 
