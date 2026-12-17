@@ -7,7 +7,16 @@ namespace Gel.Lang;
 // compiler all share this single representation.
 // ───────────────────────────────────────────────────────────────────────────────
 
-public abstract class AstNode { public int Line; }
+public abstract class AstNode
+{
+    public int Line;
+    /// <summary>1-based column of the node's first token.</summary>
+    public int Col;
+    /// <summary>0-based character offset of the node's first token.</summary>
+    public int Offset;
+    /// <summary>0-based offset just past the node's last token.</summary>
+    public int EndOffset;
+}
 
 public sealed class ProgramNode : AstNode
 {
@@ -26,6 +35,7 @@ public sealed class VarDecl : Stmt
     /// <summary>"int", "float", "double", "string", "bool", "decimal", or "" for inferred.</summary>
     public string Type = "";
     public string Name = "";
+    public int    NameOffset;
     public Expr?  Value;
     public bool   IsGlobal;
 }
@@ -45,11 +55,13 @@ public sealed class IfStmt : Stmt
 public sealed class WhileStmt   : Stmt { public Expr Cond = null!; public List<Stmt> Body = new(); }
 public sealed class LoopStmt    : Stmt { public List<Stmt> Body = new(); }
 public sealed class ForStmt     : Stmt { public Stmt? Init; public Expr? Cond; public Stmt? Step; public List<Stmt> Body = new(); }
-public sealed class ForEachStmt : Stmt { public string VarName = ""; public Expr Iterable = null!; public List<Stmt> Body = new(); }
+public sealed class ForEachStmt : Stmt { public string VarName = ""; public int NameOffset; public Expr Iterable = null!; public List<Stmt> Body = new(); }
 public sealed class FuncDecl    : Stmt
 {
     public string Name = "";
+    public int NameOffset;
     public List<string> Params = new();
+    public List<int> ParamOffsets = new();
     public string ReturnType = "";
     public List<Stmt> Body = new();
 }

@@ -20,22 +20,28 @@ public static class Gel
         "input",
     };
 
-    public sealed record Token(string Type, string Value, int Line);
+    /// <summary>A lexical token. <c>Col</c> is 1-based; <c>Offset</c> is the 0-based character index.</summary>
+    public sealed record Token(string Type, string Value, int Line, int Col = 1, int Offset = 0, int Length = 0)
+    {
+        public int End => Offset + Length;
+    }
 
     /// <summary>Tokenise Gel source.</summary>
     public static List<Token> Lex(string source)
     {
-        var t = new List<Token>(); int i = 0, line = 1;
+        var t = new List<Token>(); int i = 0, line = 1, lineStart = 0;
+        void Add(string type, string value, int start) => t.Add(new(type, value, line, start - lineStart + 1, start, i - start));
         while (i < source.Length)
         {
             char ch = source[i];
-            if (ch == '\n') { t.Add(new("NL", "\n", line)); i++; line++; continue; }
+            int start = i;
+            if (ch == '\n') { i++; Add("NL", "\n", start); line++; lineStart = i; continue; }
             if (ch == ' ' || ch == '\t' || ch == '\r') { i++; continue; }
             if (ch == '#')
             {
                 var sb = new StringBuilder();
                 while (i < source.Length && source[i] != '\n') sb.Append(source[i++]);
-                t.Add(new("COMMENT", sb.ToString(), line));
+                Add("COMMENT", sb.ToString(), start);
                 continue;
             }
             if (ch == '"' || ch == '\'')
@@ -49,14 +55,14 @@ public static class Gel
                     sb.Append(source[i++]);
                 }
                 if (i < source.Length) { sb.Append(q); i++; }
-                t.Add(new("STR", sb.ToString(), line));
+                Add("STR", sb.ToString(), start);
                 continue;
             }
             if (char.IsDigit(ch))
             {
                 var sb = new StringBuilder();
                 while (i < source.Length && (char.IsDigit(source[i]) || source[i] == '.')) sb.Append(source[i++]);
-                t.Add(new("NUM", sb.ToString(), line));
+                Add("NUM", sb.ToString(), start);
                 continue;
             }
             if (char.IsLetter(ch) || ch == '_')
@@ -64,20 +70,20 @@ public static class Gel
                 var sb = new StringBuilder();
                 while (i < source.Length && (char.IsLetterOrDigit(source[i]) || source[i] == '_')) sb.Append(source[i++]);
                 var v = sb.ToString();
-                t.Add(new(Keywords.Contains(v) ? "KW" : "ID", v, line));
+                Add(Keywords.Contains(v) ? "KW" : "ID", v, start);
                 continue;
             }
             if (i + 1 < source.Length)
             {
                 var two = source.Substring(i, 2);
                 if (two is "!=" or "<=" or ">=" or "=<" or "=>" or "==" or "&&" or "||")
-                { t.Add(new("OP", two, line)); i += 2; continue; }
+                { i += 2; Add("OP", two, start); continue; }
             }
             if ("+-*/^<>=!&|()[]{},.:".IndexOf(ch) >= 0)
-            { t.Add(new("OP", ch.ToString(), line)); i++; continue; }
+            { i++; Add("OP", ch.ToString(), start); continue; }
             i++;
         }
-        t.Add(new("EOF", "", line));
+        t.Add(new("EOF", "", line, i - lineStart + 1, i, 0));
         return t;
     }
 
@@ -90,7 +96,12 @@ public static class Gel
         private int _p;
         public GelParser(List<Token> tokens) { _t = tokens.FindAll(x => x.Type != "NL"); }
         private Token Peek(int o = 0) => _p + o < _t.Count ? _t[_p + o] : _t[^1];
-        private Token Eat() => _t[_p++];
+        private int _lastEnd;
+        private Token Eat() { var tk = _t[_p++]; if (tk.Type != "EOF") _lastEnd = tk.End; else _p--; return tk; }
+        private T Stamp<T>(T node, Token start) where T : AstNode
+        { node.Line = start.Line; node.Col = start.Col; node.Offset = start.Offset; node.EndOffset = Math.Max(_lastEnd, start.Offset); return node; }
+        private T Span<T>(T node, AstNode from) where T : AstNode
+        { node.Line = from.Line; node.Col = from.Col; node.Offset = from.Offset; node.EndOffset = _lastEnd; return node; }
         private bool At(string v) => Peek().Value == v;
         private bool IsEOF() => Peek().Type == "EOF";
         private void Expect(string v) { if (Peek().Value == v) Eat(); }
@@ -103,6 +114,13 @@ public static class Gel
         }
 
         private Stmt? ParseStmt()
+        {
+            var start = Peek();
+            var s = ParseStmtCore();
+            return s == null ? null : Stamp(s, start);
+        }
+
+        private Stmt? ParseStmtCore()
         {
             var tk = Peek();
             if (tk.Type == "COMMENT") { Eat(); return new CommentStmt { Text = tk.Value.TrimStart('#', ' '), Line = tk.Line }; }
@@ -161,18 +179,18 @@ public static class Gel
         private Stmt ParseFunc()
         {
             int line = Peek().Line; Eat();
-            var name = Eat().Value; var ps = new List<string>(); Expect("(");
-            while (!At(")") && !IsEOF()) { ps.Add(Eat().Value); if (At(",")) Eat(); }
+            var nameTok = Eat(); var ps = new List<string>(); var po = new List<int>(); Expect("(");
+            while (!At(")") && !IsEOF()) { var pt = Eat(); ps.Add(pt.Value); po.Add(pt.Offset); if (At(",")) Eat(); }
             Expect(")");
-            return new FuncDecl { Name = name, Params = ps, Body = ParseBlock(), Line = line };
+            return new FuncDecl { Name = nameTok.Value, NameOffset = nameTok.Offset, Params = ps, ParamOffsets = po, Body = ParseBlock(), Line = line };
         }
         private Stmt ParseForEach()
         {
             int line = Peek().Line; Expect("for"); Expect("each");
-            var v = Eat().Value;
+            var vt = Eat();
             if (At("in") || At("do")) Eat();
             var it = ParseExpr();
-            return new ForEachStmt { VarName = v, Iterable = it, Body = ParseBlock(), Line = line };
+            return new ForEachStmt { VarName = vt.Value, NameOffset = vt.Offset, Iterable = it, Body = ParseBlock(), Line = line };
         }
         private Stmt ParseReturn()
         {
@@ -192,24 +210,24 @@ public static class Gel
             if (At("("))
             {
                 Eat();
-                var n = Eat().Value;
+                var nt = Eat();
                 if (At(",")) Eat();
                 var v = ParseExpr();
                 if (At(")")) Eat();
-                return new VarDecl { Name = n.Trim('"','\''), Value = v, Line = line };
+                return new VarDecl { Name = nt.Value.Trim('"','\''), NameOffset = nt.Offset, Value = v, Line = line };
             }
-            var name = Eat().Value; Expect("="); var val = ParseExpr();
-            return new VarDecl { Name = name, Value = val, Line = line };
+            var nameTok = Eat(); Expect("="); var val = ParseExpr();
+            return new VarDecl { Name = nameTok.Value, NameOffset = nameTok.Offset, Value = val, Line = line };
         }
         private Stmt ParseTypedDecl()
         {
-            int line = Peek().Line; var t = Eat().Value; var name = Eat().Value; Expect("="); var v = ParseExpr();
-            return new VarDecl { Type = NormalizeType(t), Name = name, Value = v, Line = line };
+            int line = Peek().Line; var t = Eat().Value; var nameTok = Eat(); Expect("="); var v = ParseExpr();
+            return new VarDecl { Type = NormalizeType(t), Name = nameTok.Value, NameOffset = nameTok.Offset, Value = v, Line = line };
         }
         private Stmt ParseAssignSimple()
         {
-            int line = Peek().Line; var name = Eat().Value; Eat();
-            return new VarDecl { Name = name, Value = ParseExpr(), Line = line };
+            int line = Peek().Line; var nameTok = Eat(); Eat();
+            return new VarDecl { Name = nameTok.Value, NameOffset = nameTok.Offset, Value = ParseExpr(), Line = line };
         }
 
         private static string NormalizeType(string t) => t switch
@@ -225,15 +243,16 @@ public static class Gel
 
         // ── Expressions (precedence climbing) ─────────────────────────────────
         private Expr ParseExpr() => Or();
-        private Expr Or() { var l = And(); while (At("||") || At("or")) { Eat(); l = new BinOp { Op = "||", Left = l, Right = And() }; } return l; }
-        private Expr And(){ var l = Not(); while (At("&&") || At("&") || At("and")) { Eat(); l = new BinOp { Op = "&&", Left = l, Right = Not() }; } return l; }
+        private Expr Or() { var l = And(); while (At("||") || At("or")) { Eat(); var r = And(); l = Span(new BinOp { Op = "||", Left = l, Right = r }, l); } return l; }
+        private Expr And(){ var l = Not(); while (At("&&") || At("&") || At("and")) { Eat(); var r = Not(); l = Span(new BinOp { Op = "&&", Left = l, Right = r }, l); } return l; }
         private Expr Not()
         {
             if (At("!") || At("not"))
             {
-                var isFn = Peek().Value == "not"; Eat();
-                if (isFn && At("(")) { Eat(); var ex = ParseExpr(); if (At(")")) Eat(); return new UnaryOp { Op = "!", Operand = ex }; }
-                return new UnaryOp { Op = "!", Operand = Not() };
+                var opTok = Peek(); var isFn = opTok.Value == "not"; Eat();
+                if (isFn && At("(")) { Eat(); var ex = ParseExpr(); if (At(")")) Eat(); return Stamp(new UnaryOp { Op = "!", Operand = ex }, opTok); }
+                var operand = Not();
+                return Stamp(new UnaryOp { Op = "!", Operand = operand }, opTok);
             }
             return Cmp();
         }
@@ -245,14 +264,14 @@ public static class Gel
             {
                 var op = Eat().Value;
                 var nrm = op switch { "is" => "==", "=<" => "<=", "=>" => ">=", _ => op };
-                l = new BinOp { Op = nrm, Left = l, Right = Add() };
+                var r = Add(); l = Span(new BinOp { Op = nrm, Left = l, Right = r }, l);
             }
             return l;
         }
-        private Expr Add(){ var l = Mul(); while (At("+") || At("-")) { var op = Eat().Value; l = new BinOp { Op = op, Left = l, Right = Mul() }; } return l; }
-        private Expr Mul(){ var l = Pow(); while (At("*") || At("/") || At("%")) { var op = Eat().Value; l = new BinOp { Op = op, Left = l, Right = Pow() }; } return l; }
-        private Expr Pow(){ var l = Unary(); if (At("^")) { Eat(); return new BinOp { Op = "^", Left = l, Right = Unary() }; } return l; }
-        private Expr Unary(){ if (At("-")) { Eat(); return new UnaryOp { Op = "-", Operand = Primary() }; } return Primary(); }
+        private Expr Add(){ var l = Mul(); while (At("+") || At("-")) { var op = Eat().Value; var r = Mul(); l = Span(new BinOp { Op = op, Left = l, Right = r }, l); } return l; }
+        private Expr Mul(){ var l = Pow(); while (At("*") || At("/") || At("%")) { var op = Eat().Value; var r = Pow(); l = Span(new BinOp { Op = op, Left = l, Right = r }, l); } return l; }
+        private Expr Pow(){ var l = Unary(); if (At("^")) { Eat(); var r = Unary(); return Span(new BinOp { Op = "^", Left = l, Right = r }, l); } return l; }
+        private Expr Unary(){ if (At("-")) { var opTok = Eat(); var operand = Primary(); return Stamp(new UnaryOp { Op = "-", Operand = operand }, opTok); } return Primary(); }
         private Expr Primary()
         {
             var tk = Peek(); Expr e;
@@ -269,6 +288,7 @@ public static class Gel
             else if (tk.Value == "(") { Eat(); e = ParseExpr(); if (At(")")) Eat(); }
             else if (tk.Type is "ID" or "KW") { Eat(); e = new VarRef { Name = tk.Value }; }
             else { Eat(); e = new VarRef { Name = tk.Value }; }
+            Stamp(e, tk);
             return Postfix(e);
         }
         private Expr Postfix(Expr e)
@@ -279,20 +299,22 @@ public static class Gel
                 {
                     Eat(); var args = new List<Expr>();
                     while (!At(")") && !IsEOF()) { args.Add(ParseExpr()); if (At(",")) Eat(); }
-                    if (At(")")) Eat(); e = new CallExpr { Callee = e, Args = args };
+                    if (At(")")) Eat(); e = Span(new CallExpr { Callee = e, Args = args }, e);
                 }
-                else if (At("[")) { Eat(); var idx = ParseExpr(); if (At("]")) Eat(); e = new IndexExpr { Target = e, Index = idx }; }
+                else if (At("[")) { Eat(); var idx = ParseExpr(); if (At("]")) Eat(); e = Span(new IndexExpr { Target = e, Index = idx }, e); }
                 else if (At("."))
                 {
-                    Eat(); var prop = Eat().Value;
+                    Eat(); var propTok = Eat(); var prop = propTok.Value;
                     if (At("("))
                     {
                         Eat(); var args = new List<Expr>();
                         while (!At(")") && !IsEOF()) { args.Add(ParseExpr()); if (At(",")) Eat(); }
+                        var callee = Span(new MemberExpr { Target = e, Member = prop }, e);
+                        callee.EndOffset = propTok.End;
                         if (At(")")) Eat();
-                        e = new CallExpr { Callee = new MemberExpr { Target = e, Member = prop }, Args = args };
+                        e = Span(new CallExpr { Callee = callee, Args = args }, e);
                     }
-                    else e = new MemberExpr { Target = e, Member = prop };
+                    else e = Span(new MemberExpr { Target = e, Member = prop }, e);
                 }
                 else break;
             }
