@@ -331,19 +331,19 @@ public static class Gel
                 if (At(",")) Eat();
                 var v = ParseExpr();
                 Expect(")", $"to close `var(` started on line {open.Line}");
-                return new VarDecl { Name = nt.Value.Trim('"', '\''), NameOffset = nt.Offset, Value = v, Line = line };
+                return new VarDecl { Name = nt.Value.Trim('"', '\''), NameOffset = nt.Offset, Value = v, Line = line, IsDeclaration = true };
             }
             var nameTok = Eat();
             if (!Expect("=", $"after `var {nameTok.Value}`")) return null;
             var val = ParseExpr();
-            return new VarDecl { Name = nameTok.Value, NameOffset = nameTok.Offset, Value = val, Line = line };
+            return new VarDecl { Name = nameTok.Value, NameOffset = nameTok.Offset, Value = val, Line = line, IsDeclaration = true };
         }
         private Stmt? ParseTypedDecl()
         {
             int line = Peek().Line; var t = Eat().Value; var nameTok = Eat();
             if (!Expect("=", $"after `{t} {nameTok.Value}`")) return null;
             var v = ParseExpr();
-            return new VarDecl { Type = NormalizeType(t), Name = nameTok.Value, NameOffset = nameTok.Offset, Value = v, Line = line };
+            return new VarDecl { Type = NormalizeType(t), Name = nameTok.Value, NameOffset = nameTok.Offset, Value = v, Line = line, IsDeclaration = true };
         }
         private Stmt ParseAssignSimple()
         {

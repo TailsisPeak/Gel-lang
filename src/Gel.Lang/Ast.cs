@@ -38,6 +38,9 @@ public sealed class VarDecl : Stmt
     public int    NameOffset;
     public Expr?  Value;
     public bool   IsGlobal;
+    /// <summary>True for explicit declarations (<c>int x = …</c>, <c>var x = …</c>), which always
+    /// create a new variable. Plain <c>x = …</c> updates an existing variable if one is visible.</summary>
+    public bool   IsDeclaration;
 }
 public sealed class Assign       : Stmt { public Expr Target = null!; public Expr Value = null!; }
 public sealed class ExprStmt     : Stmt { public Expr Expr = null!; }

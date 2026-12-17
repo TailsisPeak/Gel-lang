@@ -124,7 +124,7 @@ public sealed class Interpreter
                 {
                     var val = v.Value != null ? Eval(v.Value, env) : null;
                     if (v.IsGlobal) _global.DeclareLocal(v.Name, val);
-                    else env.DeclareLocal(v.Name, val);
+                    else if (v.IsDeclaration || !env.AssignExisting(v.Name, val)) env.DeclareLocal(v.Name, val);
                     return;
                 }
             case Assign a:
